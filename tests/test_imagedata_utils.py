@@ -1,4 +1,6 @@
-"""Coordinate conversion round-trip between world and InVesalius space."""
+"""Coordinate conversions and image loading helpers in imagedata_utils."""
+
+import os
 
 import numpy as np
 import pytest
@@ -55,3 +57,32 @@ def test_world_conversion_needs_a_loaded_matrix(monkeypatch):
         None,
         None,
     )
+
+
+@pytest.mark.parametrize("columns", [4, 6])
+@pytest.mark.parametrize("orientation", ["AXIAL", "CORONAL", "SAGITTAL"])
+def test_dcm2memmap_keeps_every_pixel(monkeypatch, orientation, columns):
+    # Rows and columns differ in one case, so swapping them can't go unnoticed.
+    n_slices, rows = 3, 4
+    volume = np.arange(n_slices * rows * columns, dtype=np.int16).reshape(n_slices, rows, columns)
+    monkeypatch.setattr(
+        imagedata_utils, "read_dcm_slice_as_np2", lambda index, resolution: volume[index]
+    )
+    monkeypatch.setattr(imagedata_utils.vtk_utils, "ShowProgress", lambda *args: lambda *args: None)
+
+    matrix, scalar_range, filename = imagedata_utils.dcm2memmap(
+        range(n_slices), (columns, rows), orientation, 1.0
+    )
+    result = np.array(matrix)
+    del matrix
+    os.remove(filename)
+
+    # Images are stored bottom row first; coronal slices are also stored in reverse order.
+    upside_down = volume[:, ::-1, :]
+    expected = {
+        "AXIAL": upside_down,
+        "CORONAL": upside_down[::-1].transpose(1, 0, 2),
+        "SAGITTAL": upside_down.transpose(1, 2, 0),
+    }[orientation]
+    np.testing.assert_array_equal(result, expected)
+    assert scalar_range == (volume.min(), volume.max())
